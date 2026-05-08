@@ -8,7 +8,7 @@
 #include "pc_disc.h"
 #include "pc_typing.h"
 
-/* prefer discrete GPU on laptops */
+/* prefer discrete GPU on laptops (Windows native only) */
 #ifdef _WIN32
 __declspec(dllexport) unsigned long NvOptimusEnablement = 1;
 __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
@@ -30,10 +30,13 @@ int           g_pc_widescreen_stretch = 0;
 unsigned int pc_image_base = 0;
 unsigned int pc_image_end  = 0;
 
-static jmp_buf* pc_active_jmpbuf = NULL;
 static volatile unsigned int pc_last_crash_addr = 0;
-
 static volatile unsigned int pc_last_crash_data_addr = 0;
+
+#ifndef __EMSCRIPTEN__
+/* Crash protection via VEH (Windows) or signal handler (POSIX).
+ * Not applicable on WASM — faults terminate the module directly. */
+static jmp_buf* pc_active_jmpbuf = NULL;
 
 #ifdef _WIN32
 /* longjmp from VEH is technically UB, but works on x86 MinGW (no SEH to corrupt).
@@ -71,13 +74,15 @@ static void pc_signal_handler(int sig, siginfo_t* info, void* ucontext) {
     signal(sig, SIG_DFL);
     raise(sig);
 }
-#endif
+#endif /* _WIN32 */
+#endif /* !__EMSCRIPTEN__ */
 
 unsigned int pc_crash_get_data_addr(void) {
     return pc_last_crash_data_addr;
 }
 
 void pc_crash_protection_init(void) {
+#ifndef __EMSCRIPTEN__
     static int installed = 0;
     if (!installed) {
 #ifdef _WIN32
@@ -93,10 +98,15 @@ void pc_crash_protection_init(void) {
 #endif
         installed = 1;
     }
+#endif /* !__EMSCRIPTEN__ */
 }
 
 void pc_crash_set_jmpbuf(jmp_buf* buf) {
+#ifndef __EMSCRIPTEN__
     pc_active_jmpbuf = buf;
+#else
+    (void)buf;
+#endif
 }
 
 unsigned int pc_crash_get_addr(void) {
@@ -113,9 +123,16 @@ void pc_platform_init(void) {
         exit(1);
     }
 
+#ifdef __EMSCRIPTEN__
+    /* WebGL2 = OpenGL ES 3.0 */
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
 #ifdef PC_ENHANCEMENTS
@@ -154,6 +171,7 @@ void pc_platform_init(void) {
         exit(1);
     }
 
+#ifndef __EMSCRIPTEN__
     if (!gladLoadGL((GLADloadfunc)SDL_GL_GetProcAddress)) {
         fprintf(stderr, "gladLoadGL failed\n");
         SDL_GL_DeleteContext(g_pc_gl_context);
@@ -161,6 +179,7 @@ void pc_platform_init(void) {
         SDL_Quit();
         exit(1);
     }
+#endif
 
     SDL_GL_SetSwapInterval(g_pc_settings.vsync);
 
@@ -315,7 +334,10 @@ int main(int argc, char* argv[]) {
         setvbuf(stderr, NULL, _IONBF, 0);
     }
 
-    /* exe image range for seg2k0 — BSS can overlap N64 segment addresses */
+    /* exe image range for seg2k0 — BSS can overlap N64 segment addresses.
+     * Not applicable on WASM: the linear memory has no ELF headers to parse,
+     * and WASM addresses don't overlap N64 segment ranges in practice. */
+#ifndef __EMSCRIPTEN__
 #ifdef _WIN32
     {
         HMODULE exe = GetModuleHandle(NULL);
@@ -346,7 +368,8 @@ int main(int argc, char* argv[]) {
             }
         }
     }
-#endif
+#endif /* _WIN32 */
+#endif /* !__EMSCRIPTEN__ */
 
     SDL_SetMainReady();
     pc_settings_load();

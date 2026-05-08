@@ -1,11 +1,22 @@
 /* Read files from GC disc images (CISO/ISO/GCM)
- * Used by pc_assets.c for DOL+REL extraction and pc_dvd.c for runtime file reads. */
+ * Used by pc_assets.c for DOL+REL extraction and pc_dvd.c for runtime file reads.
+ *
+ * On Emscripten the FILE* layer is replaced with a JS-backed reader:
+ * the disc image is held as Module._discData (Uint8Array) in JS heap so it
+ * never occupies WASM linear memory. Reads are serviced via EM_ASM_INT calls
+ * that copy the requested byte range into the WASM heap on demand.
+ */
 #ifdef TARGET_PC
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#ifndef __EMSCRIPTEN__
 #include <dirent.h>
+#endif
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 #include "types.h"
 #include "pc_disc.h"
 
@@ -51,6 +62,82 @@ static FSTFile g_fst_files[MAX_FST_FILES];
 static int g_fst_file_count = 0;
 
 /* ---- disc I/O ---- */
+
+#ifdef __EMSCRIPTEN__
+/* JS-backed raw read: copies bytes [offset, offset+size) from Module._discData
+ * (JS Uint8Array) into the WASM heap at `dest`. Returns 1 on success. */
+static int disc_read_js(u32 offset, void* dest, u32 size) {
+    return EM_ASM_INT({
+        var data = Module._discData;
+        var off = $0 >>> 0;
+        var ptr = $1;
+        var sz  = $2 >>> 0;
+        if (!data || off + sz > data.length) return 0;
+        Module.HEAPU8.set(data.subarray(off, off + sz), ptr);
+        return 1;
+    }, offset, dest, size);
+}
+
+static int disc_open(DiscFile* df, const char* path) {
+    (void)path;
+    u8 hdr[CISO_HDR_SIZE];
+    memset(df, 0, sizeof(*df));
+    df->fp = NULL;
+
+    if (!disc_read_js(0, hdr, CISO_HDR_SIZE)) return 0;
+
+    if (le32(hdr) == CISO_MAGIC) {
+        df->block_size = le32(hdr + 4);
+        if (df->block_size > 0) {
+            int i, phys = 0;
+            df->num_blocks = CISO_HDR_SIZE - CISO_MAP_OFF;
+            df->block_phys = (int*)malloc(df->num_blocks * sizeof(int));
+            if (!df->block_phys) return 0;
+            for (i = 0; i < df->num_blocks; i++)
+                df->block_phys[i] = hdr[CISO_MAP_OFF + i] ? phys++ : -1;
+            df->is_ciso = 1;
+            return 1;
+        }
+    }
+
+    df->is_ciso = 0;
+    return 1;
+}
+
+static void disc_close(DiscFile* df) {
+    if (df->block_phys) free(df->block_phys);
+    memset(df, 0, sizeof(*df));
+}
+
+static int disc_read(DiscFile* df, u32 offset, void* dest, u32 size) {
+    if (!df->is_ciso) {
+        return disc_read_js(offset, dest, size);
+    }
+
+    u8* out = (u8*)dest;
+    while (size > 0) {
+        u32 bi = offset / df->block_size;
+        u32 bo = offset % df->block_size;
+        u32 chunk = df->block_size - bo;
+        if (chunk > size) chunk = size;
+
+        if ((int)bi >= df->num_blocks || df->block_phys[bi] < 0) {
+            memset(out, 0, chunk);
+        } else {
+            u32 phys = CISO_HDR_SIZE +
+                (u32)df->block_phys[bi] * df->block_size + bo;
+            if (!disc_read_js(phys, out, chunk)) return 0;
+        }
+
+        out += chunk;
+        offset += chunk;
+        size -= chunk;
+    }
+    return 1;
+}
+
+#else /* !__EMSCRIPTEN__ — native FILE* path */
+
 static int disc_open(DiscFile* df, const char* path) {
     u8 hdr[CISO_HDR_SIZE];
 
@@ -114,6 +201,7 @@ static int disc_read(DiscFile* df, u32 offset, void* dest, u32 size) {
     }
     return 1;
 }
+#endif /* __EMSCRIPTEN__ */
 
 /* ---- Yaz0 (SZS) decompression ---- */
 static u8* yaz0_decode(const u8* src, u32 src_size, u32* out_size) {
@@ -271,6 +359,18 @@ static void build_fst_table(DiscFile* df) {
 }
 
 /* ---- disc image search ---- */
+#ifdef __EMSCRIPTEN__
+static int find_disc_image(char* out_path, int out_sz) {
+    /* On WASM the disc image is held in Module._discData (JS Uint8Array).
+     * No filesystem search needed — just confirm the JS side has loaded it. */
+    int has_data = EM_ASM_INT({ return (Module._discData && Module._discData.length > 0) ? 1 : 0; });
+    if (has_data) {
+        snprintf(out_path, out_sz, "<web-upload>");
+        return 1;
+    }
+    return 0;
+}
+#else
 static int str_ends_ci(const char* s, const char* suffix) {
     size_t sl = strlen(s), el = strlen(suffix);
     const char* p;
@@ -309,6 +409,7 @@ static int find_disc_image(char* out_path, int out_sz) {
     }
     return 0;
 }
+#endif /* __EMSCRIPTEN__ */
 
 /* ---- public API ---- */
 

@@ -1,5 +1,8 @@
 /* pc_gx_tev.c - TEV shader: GLSL program loading and uniform upload */
 #include "pc_gx_internal.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 /* --- file I/O --- */
 
@@ -39,6 +42,37 @@ static char* load_shader(const char* filename) {
 }
 
 static GLuint default_program = 0;
+
+#ifdef __EMSCRIPTEN__
+/* WebGL2 requires '#version 300 es' + precision qualifiers.
+ * The shaders ship as '#version 330 core' for the desktop build;
+ * we rewrite the first line here so a single shader source works for both. */
+static char* patch_shader_for_webgl(char* src) {
+    static const char* needle  = "#version 330 core";
+    static const char* replace =
+        "#version 300 es\n"
+        "precision highp float;\n"
+        "precision highp int;\n"
+        "precision highp sampler2D;\n";
+
+    char* pos = strstr(src, needle);
+    if (!pos) return src;
+
+    size_t before      = (size_t)(pos - src);
+    size_t needle_len  = strlen(needle);
+    size_t replace_len = strlen(replace);
+    size_t after_len   = strlen(pos + needle_len);
+
+    char* out = (char*)malloc(before + replace_len + after_len + 1);
+    if (!out) return src;
+
+    memcpy(out, src, before);
+    memcpy(out + before, replace, replace_len);
+    memcpy(out + before + replace_len, pos + needle_len, after_len + 1);
+    free(src);
+    return out;
+}
+#endif
 
 static GLuint compile_shader(GLenum type, const char* source) {
     GLuint shader = glCreateShader(type);
@@ -103,6 +137,11 @@ void pc_gx_tev_init(void) {
         free(fs_src);
         exit(1);
     }
+
+#ifdef __EMSCRIPTEN__
+    vs_src = patch_shader_for_webgl(vs_src);
+    fs_src = patch_shader_for_webgl(fs_src);
+#endif
 
     GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src);
     GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src);

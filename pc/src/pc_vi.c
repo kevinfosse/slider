@@ -1,5 +1,8 @@
 /* pc_vi.c - video interface → SDL window swap + frame pacing */
 #include "pc_platform.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #define VI_TVMODE_NTSC_INT    0
 #define VI_TVMODE_NTSC_DS     1
@@ -23,6 +26,23 @@ void VISetNextFrameBuffer(void* fb) { (void)fb; }
 void VIFlush(void) {}
 
 void VIWaitForRetrace(void) {
+#ifdef __EMSCRIPTEN__
+    /* On WASM the browser paces frames via requestAnimationFrame.
+     * emscripten_sleep(0) (Asyncify) suspends the WASM call stack and returns
+     * control to the browser event loop, which resumes us on the next rAF tick.
+     * This also pumps SDL events and swaps the WebGL back buffer. */
+    if (!pc_platform_poll_events()) {
+        g_pc_running = 0;
+        return;
+    }
+    pc_platform_swap_buffers();
+    emscripten_sleep(0);
+    frame_start_time = SDL_GetPerformanceCounter();
+    retrace_count++;
+    pc_frame_counter++;
+    return;
+#endif
+
     if (!perf_freq) perf_freq = SDL_GetPerformanceFrequency();
 
     /* --- frame time diagnostic --- */

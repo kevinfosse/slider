@@ -10,7 +10,15 @@
 
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
+
+#ifdef __EMSCRIPTEN__
+/* WebGL2 is provided by the emcc linker — no loader needed. */
+#include <emscripten.h>
+#include <emscripten/html5.h>
+#include <GLES3/gl3.h>
+#else
 #include <glad/gl.h>
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,7 +52,9 @@
 #define GC_TIMER_CLOCK        (GC_BUS_CLOCK / 4)
 
 /* --- Platform headers --- */
-#ifdef _WIN32
+#ifdef __EMSCRIPTEN__
+/* WASM: no OS-level signal/ELF headers; setjmp is available */
+#elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>

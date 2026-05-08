@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(ac_pc C CXX)
 
+# Detect Emscripten (set by emcmake)
+if(DEFINED ENV{EMSDK} OR CMAKE_TOOLCHAIN_FILE MATCHES "Emscripten")
+    set(EMSCRIPTEN ON)
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 
@@ -15,7 +20,7 @@ option(PC_CONSOLE "Show console window (disables -mwindows, useful for debugging
 # =============================================================================
 # 32-bit enforcement (required: JSystem casts pointers to u32)
 # =============================================================================
-if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+if(NOT EMSCRIPTEN AND CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR
         "This project MUST be built as 32-bit (pointer-to-u32 casts in JSystem).\n"
         "  Windows/MSYS2: Use the MINGW32 shell (not MINGW64)\n"
@@ -75,68 +80,74 @@ include_directories(
 # =============================================================================
 # Find SDL2
 # =============================================================================
-# Try system SDL2 first, then fall back to platform-specific locations
-if(WIN32)
-    set(SDL2_DIR "${CMAKE_CURRENT_SOURCE_DIR}/lib/SDL2/cmake" CACHE PATH "SDL2 cmake dir")
-endif()
-find_package(SDL2 QUIET)
-if(NOT SDL2_FOUND)
-    # Try pkg-config (works on both Linux and MSYS2)
-    find_package(PkgConfig QUIET)
-    if(PKG_CONFIG_FOUND)
-        pkg_check_modules(SDL2 QUIET sdl2)
-    endif()
-endif()
-if(NOT SDL2_FOUND)
+if(EMSCRIPTEN)
+    # SDL2 is provided by Emscripten's port system via -sUSE_SDL=2 link flag.
+    # No system library or include path needed — emcc injects them automatically.
+    set(SDL2_INCLUDE_DIRS "")
+    set(SDL2_LIBRARIES "")
+    set(SDL2_FOUND TRUE)
+    message(STATUS "SDL2: using Emscripten port (-sUSE_SDL=2)")
+else()
+    # Native build: discover SDL2 via cmake/pkg-config/fallback paths
     if(WIN32)
-        # Windows-specific fallback paths
-        # MSYS2 32-bit location
-        set(SDL2_MSYS2_DIR "C:/msys64/mingw32")
-        if(EXISTS "${SDL2_MSYS2_DIR}/include/SDL2/SDL.h")
-            set(SDL2_FOUND TRUE)
-            set(SDL2_INCLUDE_DIRS "${SDL2_MSYS2_DIR}/include/SDL2")
-            set(SDL2_LIBRARIES "${SDL2_MSYS2_DIR}/lib/libSDL2.a")
-        else()
-            # Downloaded SDL2 MinGW dev package (32-bit)
-            set(SDL2_DOWNLOAD_DIR "${DECOMP_ROOT}/../SDL2-2.30.10/i686-w64-mingw32")
-            if(EXISTS "${SDL2_DOWNLOAD_DIR}/include/SDL2/SDL.h")
+        set(SDL2_DIR "${CMAKE_CURRENT_SOURCE_DIR}/lib/SDL2/cmake" CACHE PATH "SDL2 cmake dir")
+    endif()
+    find_package(SDL2 QUIET)
+    if(NOT SDL2_FOUND)
+        find_package(PkgConfig QUIET)
+        if(PKG_CONFIG_FOUND)
+            pkg_check_modules(SDL2 QUIET sdl2)
+        endif()
+    endif()
+    if(NOT SDL2_FOUND)
+        if(WIN32)
+            set(SDL2_MSYS2_DIR "C:/msys64/mingw32")
+            if(EXISTS "${SDL2_MSYS2_DIR}/include/SDL2/SDL.h")
                 set(SDL2_FOUND TRUE)
-                set(SDL2_INCLUDE_DIRS "${SDL2_DOWNLOAD_DIR}/include/SDL2")
-                set(SDL2_LIBRARIES "${SDL2_DOWNLOAD_DIR}/lib/libSDL2.a")
+                set(SDL2_INCLUDE_DIRS "${SDL2_MSYS2_DIR}/include/SDL2")
+                set(SDL2_LIBRARIES "${SDL2_MSYS2_DIR}/lib/libSDL2.a")
             else()
-                # Last resort: vendored SDL2 in lib/
-                set(SDL2_LOCAL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/lib/SDL2")
-                if(EXISTS "${SDL2_LOCAL_DIR}/include/SDL.h")
+                set(SDL2_DOWNLOAD_DIR "${DECOMP_ROOT}/../SDL2-2.30.10/i686-w64-mingw32")
+                if(EXISTS "${SDL2_DOWNLOAD_DIR}/include/SDL2/SDL.h")
                     set(SDL2_FOUND TRUE)
-                    set(SDL2_INCLUDE_DIRS "${SDL2_LOCAL_DIR}/include")
-                    set(SDL2_LIBRARIES "${SDL2_LOCAL_DIR}/lib/libSDL2.a")
+                    set(SDL2_INCLUDE_DIRS "${SDL2_DOWNLOAD_DIR}/include/SDL2")
+                    set(SDL2_LIBRARIES "${SDL2_DOWNLOAD_DIR}/lib/libSDL2.a")
+                else()
+                    set(SDL2_LOCAL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/lib/SDL2")
+                    if(EXISTS "${SDL2_LOCAL_DIR}/include/SDL.h")
+                        set(SDL2_FOUND TRUE)
+                        set(SDL2_INCLUDE_DIRS "${SDL2_LOCAL_DIR}/include")
+                        set(SDL2_LIBRARIES "${SDL2_LOCAL_DIR}/lib/libSDL2.a")
+                    endif()
                 endif()
             endif()
         endif()
+        if(NOT SDL2_FOUND)
+            message(FATAL_ERROR
+                "SDL2 not found!\n"
+                "  Linux:         sudo apt install libsdl2-dev:i386  (Debian/Ubuntu)\n"
+                "                 sudo dnf install SDL2-devel.i686   (Fedora)\n"
+                "  Windows/MSYS2: pacman -S mingw-w64-i686-SDL2\n"
+                "  Or download SDL2 development libraries to ${CMAKE_CURRENT_SOURCE_DIR}/lib/SDL2")
+        endif()
     endif()
-
-    if(NOT SDL2_FOUND)
-        message(FATAL_ERROR
-            "SDL2 not found!\n"
-            "  Linux:         sudo apt install libsdl2-dev:i386  (Debian/Ubuntu)\n"
-            "                 sudo dnf install SDL2-devel.i686   (Fedora)\n"
-            "  Windows/MSYS2: pacman -S mingw-w64-i686-SDL2\n"
-            "  Or download SDL2 development libraries to ${CMAKE_CURRENT_SOURCE_DIR}/lib/SDL2")
-    endif()
+    include_directories(${SDL2_INCLUDE_DIRS})
+    message(STATUS "SDL2 include: ${SDL2_INCLUDE_DIRS}")
+    message(STATUS "SDL2 libraries: ${SDL2_LIBRARIES}")
 endif()
-include_directories(${SDL2_INCLUDE_DIRS})
-message(STATUS "SDL2 include: ${SDL2_INCLUDE_DIRS}")
-message(STATUS "SDL2 libraries: ${SDL2_LIBRARIES}")
 
 # =============================================================================
 # GLAD (OpenGL 3.3 loader - generated by glad2)
+# Not needed for Emscripten: WebGL functions are injected by the emcc linker.
 # =============================================================================
-add_library(glad STATIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/lib/glad/src/gl.c
-)
-target_include_directories(glad PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/lib/glad/include
-)
+if(NOT EMSCRIPTEN)
+    add_library(glad STATIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/lib/glad/src/gl.c
+    )
+    target_include_directories(glad PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/lib/glad/include
+    )
+endif()
 
 # =============================================================================
 # Collect game source files
@@ -411,38 +422,114 @@ add_executable(ac_pc
     ${RC_FILE}
 )
 
-# Link SDL2 without SDL2main (we define SDL_MAIN_HANDLED)
-if(TARGET SDL2::SDL2)
-    target_link_libraries(ac_pc glad SDL2::SDL2)
+if(EMSCRIPTEN)
+    # ==========================================================================
+    # Emscripten / WebAssembly build
+    # Fixes the Safari memory leak (WebKit bug 304810) by routing SDL2 audio
+    # through AudioWorklet instead of the leaky AudioBufferSourceNode path.
+    # SharedArrayBuffer (required for AudioWorklet + pthreads) is enabled via
+    # the coi-serviceworker.js COOP/COEP service worker in shell.html.
+    # ==========================================================================
+
+    # Compile all sources with pthread support
+    target_compile_options(ac_pc PRIVATE -pthread)
+
+    set_target_properties(ac_pc PROPERTIES
+        OUTPUT_NAME "index"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/web"
+        SUFFIX ".html"
+    )
+
+    set(WEB_SHELL "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html")
+
+    target_link_options(ac_pc PRIVATE
+        # SDL2 via Emscripten port (no system library needed)
+        -sUSE_SDL=2
+
+        # AudioWorklet backend: routes SDL audio callback through Web Audio
+        # AudioWorkletProcessor instead of AudioBufferSourceNode, eliminating
+        # the Safari memory leak caused by accumulating unreleased audio nodes.
+        -sAUDIO_WORKLET=1
+        -sWASM_WORKERS=1
+
+        # pthreads: required for AudioWorklet WASM Worker + audio producer thread.
+        # SharedArrayBuffer is unlocked by coi-serviceworker.js in shell.html.
+        -pthread
+        -sPTHREAD_POOL_SIZE=4
+
+        # Asyncify: lets the blocking game loop yield to the browser each frame
+        # via emscripten_sleep(0) in VIWaitForRetrace without restructuring the loop.
+        -sASYNCIFY=1
+
+        # WebGL2 + full OpenGL ES 3.0 emulation (maps OpenGL 3.3 API surface)
+        -sUSE_WEBGL2=1
+        -sFULL_ES3=1
+        -sMIN_WEBGL_VERSION=2
+        -sMAX_WEBGL_VERSION=2
+
+        # Memory: 256 MB initial, no growth (SharedArrayBuffer requires fixed size).
+        # The game uses ~40 MB; 256 MB gives headroom for disc image chunks.
+        -sINITIAL_MEMORY=268435456
+
+        # Virtual filesystem for shaders and settings
+        -sFORCE_FILESYSTEM=1
+
+        # Embed shaders so fopen("shaders/...") works in the WASM virtual FS
+        "--embed-file=${CMAKE_CURRENT_SOURCE_DIR}/shaders@shaders"
+
+        # Custom HTML shell with ROM picker and coi-serviceworker registration
+        "--shell-file=${WEB_SHELL}"
+
+        # noInitialRun: JS calls Module.callMain() after the ROM is loaded
+        -sINVOKE_RUN=0
+    )
+
+    # coi-serviceworker.js must be deployed alongside index.html
+    add_custom_command(TARGET ac_pc POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/web/coi-serviceworker.js"
+            "${CMAKE_BINARY_DIR}/web/coi-serviceworker.js"
+        COMMENT "Copying coi-serviceworker.js to web output"
+    )
+
 else()
-    list(FILTER SDL2_LIBRARIES EXCLUDE REGEX "SDL2main")
-    target_link_libraries(ac_pc glad ${SDL2_LIBRARIES})
+    # ==========================================================================
+    # Native (SDL2 + OpenGL 3.3) build
+    # ==========================================================================
+
+    # Link SDL2 without SDL2main (we define SDL_MAIN_HANDLED)
+    if(TARGET SDL2::SDL2)
+        target_link_libraries(ac_pc glad SDL2::SDL2)
+    else()
+        list(FILTER SDL2_LIBRARIES EXCLUDE REGEX "SDL2main")
+        target_link_libraries(ac_pc glad ${SDL2_LIBRARIES})
+    endif()
+
+    if(WIN32)
+        target_link_libraries(ac_pc opengl32 winmm imm32 version setupapi)
+    else()
+        find_package(OpenGL REQUIRED)
+        target_link_libraries(ac_pc OpenGL::GL dl pthread m)
+    endif()
+
+    set_target_properties(ac_pc PROPERTIES
+        OUTPUT_NAME "AnimalCrossing"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    # Copy shader files to output directory (loaded at runtime, with embedded fallback)
+    add_custom_command(TARGET ac_pc POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin/shaders"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/default.vert"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/default.frag"
+            "${CMAKE_BINARY_DIR}/bin/shaders/"
+        COMMENT "Copying shader files to bin/shaders/"
+    )
 endif()
 
-if(WIN32)
-    target_link_libraries(ac_pc opengl32 winmm imm32 version setupapi)
-else()
-    find_package(OpenGL REQUIRED)
-    target_link_libraries(ac_pc OpenGL::GL dl pthread m)
-endif()
-
-set_target_properties(ac_pc PROPERTIES
-    OUTPUT_NAME "AnimalCrossing"
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
-# Copy shader files to output directory (loaded at runtime, with embedded fallback)
-add_custom_command(TARGET ac_pc POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/bin/shaders"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/default.vert"
-        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/default.frag"
-        "${CMAKE_BINARY_DIR}/bin/shaders/"
-    COMMENT "Copying shader files to bin/shaders/"
-)
-
-# Copy SDL2.dll next to executable so users don't need it on PATH
-if(WIN32)
+# Copy SDL2.dll next to executable so users don't need it on PATH (native only)
+if(NOT EMSCRIPTEN AND WIN32)
     find_file(SDL2_DLL_PATH SDL2.dll PATHS
         "${SDL2_MSYS2_DIR}/bin"
         "${SDL2_DOWNLOAD_DIR}/bin"
@@ -458,9 +545,8 @@ if(WIN32)
     endif()
 endif()
 
-# Static link MinGW runtime (no libgcc_s_dw2-1.dll, libstdc++-6.dll, libwinpthread-1.dll)
-# Strip version.o from winpthread to prevent its version resource from overriding app.rc
-if(MINGW)
+# Static link MinGW runtime (native Windows only)
+if(NOT EMSCRIPTEN AND MINGW)
     find_file(WINPTHREAD_LIB libwinpthread.a PATHS ${CMAKE_C_IMPLICIT_LINK_DIRECTORIES} /mingw32/lib NO_DEFAULT_PATH)
     if(NOT WINPTHREAD_LIB)
         find_file(WINPTHREAD_LIB libwinpthread.a)
@@ -474,9 +560,8 @@ if(MINGW)
     target_link_options(ac_pc PRIVATE -static-libgcc -static-libstdc++ -Wl,-Bstatic,--whole-archive "${WINPTHREAD_STRIPPED}" -Wl,-Bdynamic,--no-whole-archive)
 endif()
 
-# Hide console window on Windows (GUI subsystem)
-# Use -DPC_CONSOLE=ON to keep the console visible for debugging
-if(WIN32 AND NOT PC_CONSOLE)
+# Hide console window on Windows (GUI subsystem, native only)
+if(NOT EMSCRIPTEN AND WIN32 AND NOT PC_CONSOLE)
     target_link_options(ac_pc PRIVATE -mwindows)
 endif()
 
